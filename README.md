@@ -66,6 +66,36 @@ Nebelus Vibe Builder builds it for you — always as a **draft** — then hands 
 deterministic — you specify the fields); it's billed as AI credits at the build rate. Same over
 the SDK: `nb.build("…")`.
 
+## ETERNITY (T2 customers in Saudi Arabia)
+
+The same package installs a second command, **`eternity`**: the identical CLI under the ETERNITY
+brand. Every command above works with `eternity` in place of `nebelus`.
+
+```bash
+eternity login      # shows https://eternity.t2.sa/activate?code=XXXX-XXXX — approve it there
+eternity list
+eternity logout
+```
+
+- **Separate sign-in.** `eternity login` stores its tokens in `~/.eternity/credentials.json`;
+  `nebelus login` keeps `~/.nebelus/credentials.json`. Neither overwrites the other.
+- **Separate settings.** `eternity` reads only `ETERNITY_*` variables, never `NEBELUS_*`:
+
+  | Variable | Default | Purpose |
+  |---|---|---|
+  | `ETERNITY_BASE_URL` | `https://api.ksa.nebelus.ai` | API host (sign-in tokens + every API call) |
+  | `ETERNITY_PORTAL_URL` | `https://eternity.t2.sa` | where you approve the sign-in code; billing page |
+  | `ETERNITY_API_KEY` | — | an API key (wins over a stored login) |
+  | `ETERNITY_CONFIG_DIR` | `~/.eternity` | where the login is stored |
+  | `ETERNITY_TIMEOUT` | 120 s | read timeout |
+
+  When the hosts change, set the variables; no new release is needed. `nebelus` also honors
+  `NEBELUS_PORTAL_URL` (default `https://app.nebelus.ai`) for its billing page.
+- **In code:** `Nebelus(brand="eternity")` uses the same profile.
+- The sign-in code is approved on the ETERNITY portal, which talks to the in-Kingdom API; nothing
+  leaves the KSA region. API calls go to the KSA API host directly because the portal domain does
+  not route the API paths.
+
 ## References & other surfaces
 
 - **Interactive API reference (Swagger):** `https://api.nebelus.ai/api/construction/docs/`

@@ -1,4 +1,7 @@
-"""`nebelus` — the CLI over the SDK. Same auth (NEBELUS_API_KEY / NEBELUS_BASE_URL)."""
+"""`nebelus` — the CLI over the SDK. Same auth (NEBELUS_API_KEY / NEBELUS_BASE_URL).
+
+`eternity` is the same CLI under the ETERNITY brand (see _brand.py): ETERNITY_* variables,
+its own login store, its own hosts, and text that names ETERNITY."""
 
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from ._brand import ETERNITY, NEBELUS, Brand
 from .client import Nebelus, NebelusAPIError
 from .export import export_to_code
 from .models import AgentManifest
@@ -36,11 +40,20 @@ def _load_manifest(path: str) -> AgentManifest:
     return manifest
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="nebelus", description="Nebelus Agents API CLI")
+def eternity_main(argv: list[str] | None = None) -> int:
+    """The `eternity` command: the same CLI under the ETERNITY brand."""
+    return main(argv, brand=ETERNITY)
+
+
+def main(argv: list[str] | None = None, *, brand: Brand = NEBELUS) -> int:
+    prog = brand.prog
+    ap = argparse.ArgumentParser(prog=prog, description=f"{brand.name} Agents API CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
     lg = sub.add_parser("login", help="sign in from the terminal (device flow — no API key needed)")
-    lg.add_argument("--base-url", help="override the API host (default $NEBELUS_BASE_URL or api.nebelus.ai)")
+    lg.add_argument(
+        "--base-url",
+        help=f"override the API host (default ${brand.env_prefix}_BASE_URL or {brand.default_base_url})",
+    )
     lg.add_argument("--no-browser", action="store_true", help="don't auto-open the browser; just print the URL")
     sub.add_parser("logout", help="remove the stored credentials")
     sub.add_parser("describe", help="everything buildable in this org, machine-readable")
@@ -53,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("catalog", help="org catalog")
     c.add_argument("--view", default="models")
     c.add_argument("--query")
-    b = sub.add_parser("build", help="AI-assisted: describe an agent and the Vibe Builder builds it (draft)")
+    b = sub.add_parser("build", help="AI-assisted: describe an agent and the Agent Builder builds it (draft)")
     b.add_argument("prompt", help="plain-language description of the agent to build")
     b.add_argument("--constraints", help="optional extra constraints to honor")
     b.add_argument("--json", action="store_true", help="print the full JSON result")
@@ -88,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         from ._auth import device_login
 
         try:
-            creds = device_login(base_url=args.base_url, open_browser=not args.no_browser)
+            creds = device_login(base_url=args.base_url, open_browser=not args.no_browser, brand=brand)
         except Exception as exc:  # noqa: BLE001 — surface a clean CLI message
             print(f"login failed: {exc}", file=sys.stderr)
             return 1
@@ -97,10 +110,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "logout":
         from ._auth import clear_credentials
 
-        print("Signed out." if clear_credentials() else "No stored credentials.")
+        print("Signed out." if clear_credentials(brand) else "No stored credentials.")
         return 0
 
-    nb = Nebelus()
+    try:
+        nb = Nebelus(brand=brand.key)
+    except ValueError as exc:  # not signed in — a clean message, not a traceback
+        print(str(exc), file=sys.stderr)
+        return 1
     try:
         if args.cmd == "describe":
             print(json.dumps(nb.describe(), indent=2, default=str))
@@ -109,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.json:
                 print(json.dumps(rows, indent=2, default=str))
             elif not rows:
-                print("No agents yet. Create one with `nebelus build \"...\"` or `nebelus apply <file>`.")
+                print(f"No agents yet. Create one with `{prog} build \"...\"` or `{prog} apply <file>`.")
             else:
                 for row in rows:
                     status = str(row.get("status", ""))
@@ -127,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"built {agent['id']} ({agent.get('name')}) [{agent['status']}]")
                 if result.get("notes"):
                     print(f"\n{result['notes']}")
-                print(f"\nrefine it:  nebelus export {agent['id']} > agent.py")
+                print(f"\nrefine it:  {prog} export {agent['id']} > agent.py")
             else:
                 print(f"nothing built [{result.get('status')}]")
                 if result.get("notes"):
@@ -156,19 +173,20 @@ def main(argv: list[str] | None = None) -> int:
             info = (nb.describe() or {}).get("account") or {}
             kind, url = info.get("kind"), info.get("upgrade_url")
             if kind == "developers" and info.get("deploy_enabled"):
-                print("You're already on the Deploy tier — `nebelus deploy` is enabled.")
+                print(f"You're already on the Deploy tier — `{prog} deploy` is enabled.")
             elif not url or kind == "enterprise":
-                print("Your workspace is managed by our team — contact sales@nebelus.ai to change your plan.")
+                contact = brand.sales_contact or "your account team"
+                print(f"Your workspace is managed by our team — contact {contact} to change your plan.")
             else:
                 print(f"\n  Opening your upgrade page:\n  {url}")
                 if kind == "core":
-                    print("  (Nebelus Core upgrades are handled by our team.)")
+                    print(f"  ({brand.name} Core upgrades are handled by our team.)")
                 if not args.no_browser:
                     _open_browser(url)
                 print("\n  Sign in if prompted, then complete the upgrade in your browser.")
         elif args.cmd == "billing":
-            base = nb._t.base_url or "https://api.nebelus.ai"
-            portal = base if ("localhost" in base or "127.0.0.1" in base) else "https://app.nebelus.ai"
+            base = nb._t.base_url or brand.default_base_url
+            portal = base if ("localhost" in base or "127.0.0.1" in base) else brand.portal_url()
             url = f"{portal}/billing-usage/billing"
             print(f"\n  Opening billing:\n  {url}")
             if not args.no_browser:
