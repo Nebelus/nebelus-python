@@ -41,11 +41,15 @@ def load_credentials(brand: Brand | str | None = None) -> dict | None:
 
 
 def save_credentials(data: dict, brand: Brand | str | None = None) -> None:
-    config_dir(brand).mkdir(parents=True, exist_ok=True)
+    config_dir(brand).mkdir(parents=True, exist_ok=True, mode=0o700)
     p = creds_path(brand)
-    p.write_text(json.dumps(data, indent=2))
+    # Tokens are secrets: the file is created owner-only (never briefly readable under the
+    # umask), and an existing file is tightened too. Same model as gh / gcloud credentials.
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(data, indent=2))
     try:
-        os.chmod(p, 0o600)  # tokens are secrets — owner-only
+        os.chmod(p, 0o600)
     except OSError:
         pass
 
