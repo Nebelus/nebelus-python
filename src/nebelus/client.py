@@ -275,10 +275,18 @@ class _Resources:
 
 
 class Nebelus:
-    """Entry point. Reads NEBELUS_API_KEY / NEBELUS_BASE_URL when not passed."""
+    """Entry point. Reads NEBELUS_API_KEY / NEBELUS_BASE_URL when not passed.
+    `brand="eternity"` uses the ETERNITY profile instead: ETERNITY_* variables, the ETERNITY
+    login store (`eternity login`) and its hosts."""
 
-    def __init__(self, api_key: str | None = None, base_url: str | None = None, timeout: float | None = None):
-        self._t = Transport(api_key=api_key, base_url=base_url, timeout=timeout)
+    def __init__(
+        self,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        timeout: float | None = None,
+        brand: str | None = None,
+    ):
+        self._t = Transport(api_key=api_key, base_url=base_url, timeout=timeout, brand=brand)
         self.agents = _Agents(self._t)
         self.resources = _Resources(self._t)
         self.keys = _Keys(self._t)

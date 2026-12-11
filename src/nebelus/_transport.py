@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import os
 import time
 import warnings
 from typing import Any
 
 import httpx
 
+from ._brand import Brand, resolve
+
 # THE single source of the version. The User-Agent carries it, the server's
 # support-window floor keys on it, and __init__ re-exports it as __version__ —
 # so the advertised version and the wire version can never drift apart.
-SDK_VERSION = "0.1.15"
+SDK_VERSION = "0.1.16"
 
 DEFAULT_BASE_URL = "https://api.nebelus.ai"
 API_PREFIX = "/api/v1/construction"
@@ -75,35 +76,46 @@ class UpgradeRequired(NebelusAPIError):
 # Normal ops return fast; AI-assisted ops (build, probe) run a model server-side and
 # can legitimately take minutes. So the general read timeout is generous, and the
 # Agent Builder gets a dedicated 10-minute budget (the edge allows up to 30 min).
-# Override the general default with NEBELUS_TIMEOUT (seconds); a caller-supplied
+# Override the general default with NEBELUS_TIMEOUT / ETERNITY_TIMEOUT (seconds); a caller-supplied
 # `timeout=` still wins. Per-request overrides ride Transport.request(timeout=...).
 DEFAULT_READ_TIMEOUT = 120.0
 AI_BUILD_TIMEOUT = 600.0  # nebelus build — the Vibe Builder synthesises an agent
 
 
 class Transport:
-    def __init__(self, api_key: str | None = None, base_url: str | None = None, timeout: float | httpx.Timeout | None = None):
-        self.api_key = api_key or os.environ.get("NEBELUS_API_KEY") or ""
+    def __init__(
+        self,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        timeout: float | httpx.Timeout | None = None,
+        brand: Brand | str | None = None,
+    ):
+        self.brand = resolve(brand)
+        b = self.brand
+        self.api_key = api_key or b.env("API_KEY") or ""
         self._oauth: dict | None = None
         if self.api_key:
-            # Explicit API key (or NEBELUS_API_KEY) wins — unchanged behaviour.
-            self.base_url = (base_url or os.environ.get("NEBELUS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+            # Explicit API key (or <PREFIX>_API_KEY) wins — unchanged behaviour.
+            self.base_url = b.base_url(base_url)
             token = self.api_key
         else:
-            # Fall back to the stored `nebelus login` (device-auth) credentials.
+            # Fall back to the stored `<prog> login` (device-auth) credentials of THIS brand.
             from ._auth import load_credentials
 
-            creds = load_credentials()
+            creds = load_credentials(b)
             if not creds or not creds.get("access_token"):
-                raise ValueError("No credentials. Run `nebelus login`, or pass api_key= / set NEBELUS_API_KEY.")
+                raise ValueError(
+                    f"No credentials. Run `{b.prog} login`, or pass api_key= / set {b.env_prefix}_API_KEY."
+                )
             self._oauth = creds
-            self.base_url = (base_url or os.environ.get("NEBELUS_BASE_URL") or creds.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+            self.base_url = b.base_url(base_url or b.env("BASE_URL") or creds.get("base_url"))
             token = creds["access_token"]
         try:
-            env_timeout = float(os.environ["NEBELUS_TIMEOUT"]) if "NEBELUS_TIMEOUT" in os.environ else None
+            raw_timeout = b.env("TIMEOUT")
+            env_timeout = float(raw_timeout) if raw_timeout is not None else None
         except ValueError:
             env_timeout = None
-        # The Agent Builder's per-call budget: NEBELUS_TIMEOUT if set, else 10 minutes.
+        # The Agent Builder's per-call budget: <PREFIX>_TIMEOUT if set, else 10 minutes.
         self.ai_timeout = env_timeout if env_timeout is not None else AI_BUILD_TIMEOUT
         if timeout is None:
             read = env_timeout if env_timeout is not None else DEFAULT_READ_TIMEOUT
@@ -125,7 +137,7 @@ class Transport:
             return False
         self._oauth["access_token"] = new["access_token"]
         self._oauth["refresh_token"] = new.get("refresh_token", self._oauth.get("refresh_token"))
-        save_credentials(self._oauth)
+        save_credentials(self._oauth, self.brand)
         self._client.headers["Authorization"] = f"Bearer {new['access_token']}"
         return True
 

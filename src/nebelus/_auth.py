@@ -1,8 +1,10 @@
-"""`nebelus login` — the OAuth 2.0 device-authorization flow (RFC 8628) + a local
-token store. No browser redirect, no secrets: the CLI shows a short code, you
-approve it in the browser, and the tokens land in ~/.nebelus/credentials.json (0600).
+"""`nebelus login` / `eternity login` — the OAuth 2.0 device-authorization flow (RFC 8628)
++ a local token store. No browser redirect, no secrets: the CLI shows a short code, you
+approve it in the browser, and the tokens land in ~/.<brand>/credentials.json (0600).
 
-The transport uses these tokens when NEBELUS_API_KEY isn't set, and refreshes on 401.
+Each brand (see _brand.py) has its own store, so a Nebelus login and an ETERNITY login
+never overwrite each other. The transport uses these tokens when no API key is set, and
+refreshes on 401.
 """
 
 from __future__ import annotations
@@ -12,32 +14,35 @@ import os
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
-DEFAULT_BASE_URL = "https://api.nebelus.ai"
+from ._brand import NEBELUS, Brand, resolve
+
+DEFAULT_BASE_URL = NEBELUS.default_base_url
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 _UA = {"User-Agent": "nebelus-cli"}
 
 
-def config_dir() -> Path:
-    return Path(os.environ.get("NEBELUS_CONFIG_DIR") or (Path.home() / ".nebelus"))
+def config_dir(brand: Brand | str | None = None) -> Path:
+    return resolve(brand).config_dir()
 
 
-def creds_path() -> Path:
-    return config_dir() / "credentials.json"
+def creds_path(brand: Brand | str | None = None) -> Path:
+    return config_dir(brand) / "credentials.json"
 
 
-def load_credentials() -> dict | None:
+def load_credentials(brand: Brand | str | None = None) -> dict | None:
     try:
-        return json.loads(creds_path().read_text())
+        return json.loads(creds_path(brand).read_text())
     except Exception:  # noqa: BLE001 — missing/corrupt store = not logged in
         return None
 
 
-def save_credentials(data: dict) -> None:
-    config_dir().mkdir(parents=True, exist_ok=True)
-    p = creds_path()
+def save_credentials(data: dict, brand: Brand | str | None = None) -> None:
+    config_dir(brand).mkdir(parents=True, exist_ok=True)
+    p = creds_path(brand)
     p.write_text(json.dumps(data, indent=2))
     try:
         os.chmod(p, 0o600)  # tokens are secrets — owner-only
@@ -45,24 +50,33 @@ def save_credentials(data: dict) -> None:
         pass
 
 
-def clear_credentials() -> bool:
+def clear_credentials(brand: Brand | str | None = None) -> bool:
     try:
-        creds_path().unlink()
+        creds_path(brand).unlink()
         return True
     except FileNotFoundError:
         return False
 
 
-def _base(base_url: str | None) -> str:
-    return (base_url or os.environ.get("NEBELUS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+def _base(base_url: str | None, brand: Brand | str | None = None) -> str:
+    return resolve(brand).base_url(base_url)
 
 
-def _register_client(base: str) -> str:
+def verification_url(device: dict, brand: Brand | str | None = None) -> str:
+    """The page the person opens to approve the code. A brand with its own portal
+    (`portal_activate`) gets that portal's /activate page; otherwise the server's own link."""
+    b = resolve(brand)
+    if b.portal_activate:
+        return f"{b.portal_url()}/activate?code={quote(device['user_code'])}"
+    return device.get("verification_uri_complete") or device["verification_uri"]
+
+
+def _register_client(base: str, brand: Brand) -> str:
     # Dynamic client registration (RFC 7591) — a public client; device flow ignores
     # redirect_uris but registration requires the field.
     r = httpx.post(
         f"{base}/oauth/register/",
-        json={"client_name": "Nebelus CLI", "redirect_uris": ["http://localhost"]},
+        json={"client_name": f"{brand.name} CLI", "redirect_uris": ["http://localhost"]},
         headers=_UA, timeout=30,
     )
     r.raise_for_status()
@@ -71,7 +85,7 @@ def _register_client(base: str) -> str:
 
 def refresh_access_token(base: str, refresh_token: str, client_id: str | None) -> dict | None:
     """Rotate the token pair. Returns the new token body, or None if refresh failed
-    (revoked/expired) — the caller then prompts for a fresh `nebelus login`."""
+    (revoked/expired) — the caller then prompts for a fresh `<prog> login`."""
     try:
         r = httpx.post(
             f"{base}/oauth/token/",
@@ -83,15 +97,18 @@ def refresh_access_token(base: str, refresh_token: str, client_id: str | None) -
     return r.json() if r.status_code == 200 else None
 
 
-def device_login(base_url: str | None = None, *, open_browser: bool = True, printer=print) -> dict:
+def device_login(
+    base_url: str | None = None, *, open_browser: bool = True, printer=print, brand: Brand | str | None = None
+) -> dict:
     """Run the device flow to completion; persist and return the credentials."""
-    base = _base(base_url)
-    client_id = _register_client(base)
+    b = resolve(brand)
+    base = _base(base_url, b)
+    client_id = _register_client(base, b)
 
     dev = httpx.post(f"{base}/oauth/device/", json={"client_id": client_id}, headers=_UA, timeout=30)
     dev.raise_for_status()
     d = dev.json()
-    verify = d.get("verification_uri_complete") or d["verification_uri"]
+    verify = verification_url(d, b)
 
     printer(f"\n  Visit: {verify}")
     printer(f"  Code:  {d['user_code']}\n")
@@ -117,7 +134,7 @@ def device_login(base_url: str | None = None, *, open_browser: bool = True, prin
                 "base_url": base, "client_id": client_id,
                 "access_token": body["access_token"], "refresh_token": body.get("refresh_token"),
             }
-            save_credentials(creds)
+            save_credentials(creds, b)
             return creds
         err = None
         try:
@@ -130,4 +147,4 @@ def device_login(base_url: str | None = None, *, open_browser: bool = True, prin
             interval += 5
             continue
         raise RuntimeError(f"Login failed: {err or tok.status_code}")
-    raise RuntimeError("Login timed out — run `nebelus login` again.")
+    raise RuntimeError(f"Login timed out — run `{b.prog} login` again.")
